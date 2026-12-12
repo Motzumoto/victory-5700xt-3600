@@ -12,13 +12,15 @@ param(
     [string]$Output = '1920x1080',
     [string]$FidelityFxDir = '',
     [switch]$Sound,          # audio decoding is off by default
-    [switch]$SunShadow,      # sun shadows are off by default
+    [switch]$NoSunShadow,    # sun shadows are on by default (RX 5700 XT: no measurable cost, 74 ms a frame either way)
     [switch]$KeepQuality,    # no LOD / shadow / effect cuts
-    [int]$Fg = 0,            # 2 or 3: frame generation on a second GPU (Intel iGPU); the menu's Frame generation item switches it while running
+    [int]$Fg = 3,            # 2 or 3: frame generation (0: off); the menu's Frame generation item switches it while running
+    [string]$FgDevice = 'same', # same: on the game's own card (RX 5700 XT, ~2 ms an in-between frame); igpu: on a second GPU
     [switch]$NoMenu,         # do not start the mod menu (Numpad 0 shows and hides it)
     [double]$MaxGB = 27,     # the game is closed above this much private memory
     [double]$MinFreeGB = 1.5,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string[]]$Set = @()     # extra KEY=VALUE pairs set as VICTORY_KEY after the defaults; KEY= removes a default
 )
 $game = Join-Path $GameDir 'game_scarlett_master.exe'
 if (-not (Test-Path $game)) { throw "no game_scarlett_master.exe in $GameDir" }
@@ -34,15 +36,26 @@ $settings = @{
     L0_MAX_MB = '4096'; CARD_ROOM_FOR_TARGETS_MB = '384'; CARD_ROOM_FOR_BUFFERS = '0'; CARD_BUFFERS_MIN_MB = '1'
     BAKE_TEXTURES_MS = '8000'; TEXTURE_NO_WAIT = '1'
     # submission
-    RELAY = '1'; CARD_STEPS = '2'; FILL_TITLE = '1'; WIDE_BACK = '1'; CARD_REHASH_RUNS = '1'; JOIN_COPIES = '1'
+    # RELAY 2: RX 5700 XT, prison cell, 80 -> 74 ms a frame, no stretched meshes seen with FILL_TITLE
+    RELAY = '2'; CARD_STEPS = '2'; FILL_TITLE = '1'; WIDE_BACK = '1'; CARD_REHASH_RUNS = '1'; JOIN_COPIES = '1'
     INDIRECT_WINDOW = '1'; RELAY_COPY = '1'; PLACED_ORDER = '1'; INDIRECT_BATCH = '2'; MESH_BATCH = '8'; MESH_SLOT_MB = '32'; JOIN_PARTS = '16'
     CARD_AWAKE = '0'
+    # MESH_VS 0: with mesh-as-vertex-shader on, an RX 5700 XT draws faces without their skin (floating eyes and
+    # teeth in the diner cutscene); off, every face is whole for about 5 ms a frame (74 -> 79 ms in the cell)
+    MESH_VS = '0'
     # 6 core CPU
     MAP_THREADS = '1'; TITLE_HIGHEST = '-1'; THIN = '1'; THIN_THREADS = '4'; LAND_THREADS = '2'; PIPELINE_BOOK = '1'
 }
 foreach ($k in $settings.Keys) { Set-Item "Env:VICTORY_$k" $settings[$k] }
+foreach ($kv in ($Set -split ',' | Where-Object { $_ })) {  # pwsh -File passes a,b as one string
+    $k, $v = $kv -split '=', 2
+    if ($v) { Set-Item "Env:VICTORY_$k" $v } else { Remove-Item "Env:VICTORY_$k" -ErrorAction SilentlyContinue }
+}
 if (-not $Sound) { $env:VICTORY_AUDIO = 'off' }
-if ($Fg -ge 2) { $env:VICTORY_IGPU_FG = "$Fg" }
+if ($Fg -ge 2) {
+    $env:VICTORY_IGPU_FG = "$Fg"
+    if ($FgDevice -eq 'same') { $env:VICTORY_IGPU_FG_DEVICE = 'same' }
+}
 if ($FidelityFxDir) { $env:VICTORY_FIDELITYFX_DIR = $FidelityFxDir }
 
 # In-memory byte patches (address=new:expected); the file on disk is not touched, and a patch is
@@ -79,7 +92,7 @@ if (-not $KeepQuality) {
         '0x1a66060=41b90100000090:448b8f8c010000',
         '0x45f48b=9090909090909090:c5fa5f05457ab605'
     )
-    if (-not $SunShadow) {
+    if ($NoSunShadow) {
         $patch += @(
             '0x5705b63=c705cb72dd0200000000:c705cb72dd0204000000',
             '0x97dc50=b90000000083f800:b90400000083f804',

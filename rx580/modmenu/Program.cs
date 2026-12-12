@@ -239,6 +239,7 @@ class Menu : Form
     const string RiskyOff = "risky_off_032";
     const string PipeWait50 = "pipewait_50_smooth1";
     const string BvhSkinRemoved = "bvhskin_removed_033";
+    const string CloudsOn = "fogvol_cloudbake_on_034";
     const int DefaultGameStepMs = 125;
     readonly HashSet<string> done = new();
     bool migrated;
@@ -301,8 +302,8 @@ class Menu : Form
         // 12-04: 80 draws a frame for the shadows of power lines alone (1.65 ms timed); off by default.
         G(g, "cableshadow", "Cable shadows", "Shadows of power lines. Off: a bit faster, cables stay", true);
         // 12-05 (v0.3.2): ground fog, cloud data, far shadows and RT resolve start off (user's choice).
-        G(x9, "fogvol", "Ground fog", "Low fog near the ground. Off: faster, may leave smears", true);
-        G(x9, "cloudbake", "Cloud data + sky light", "Moving clouds and sky light. Off: clouds stop moving", true);
+        G(x9, "fogvol", "Ground fog", "Low fog near the ground. Off: SLOWER (the cloud march runs to its cap), smears");
+        G(x9, "cloudbake", "Cloud data + sky light", "Moving clouds and sky light. Off: SLOWER (the cloud march runs to its cap)");
         // 12-05 (v0.3.2): on by default (user: no visible fps change; 12-04 timing: ray setup 3.8 ms, ray trace small).
         G(g, "sptrace", "Screen probes: ray trace", "Bounce light from what is on screen. Off: picture looks the same");
         G(g, "sprays", "Screen probes: ray setup", "Bounce light from what is on screen. Off: picture looks the same");
@@ -318,7 +319,7 @@ class Menu : Form
         G(x9, "shadow", "Shadows", "Sun and object shadows. Off: looks wrong, no fps gain");
         G(x9, "ao", "Ambient occlusion", "Soft dark in corners and creases. Off: no fps gain");
         G(x9, "farshadow", "Far shadows", "Shadows far away. Off: no fps gain", true);
-        G(x9, "rt", "RT resolve", "Last step of ray-traced light. Off: no fps gain", true);
+        G(x9, "rt", "RT resolve", "Last step of ray-traced light. Off: no fps gain");
         // Defaults (12-04): launcher quality patches (SimoQualityPatches): lod 0.1, small 3.5, vehicle 1.5;
         // game step 67 = the title's own; WORLD x1 = the title's own; live values: engine defaults.
         // 12-08: the engine writes these three (live lines @lod_scale / @small_cull / @veh_cut, victory-gpu
@@ -1172,6 +1173,16 @@ class Menu : Form
                 cp.Off = false;
             if (all.FirstOrDefault(x => x.IsGroup && x.Key == "hzb") is { Off: true } hzb2)
                 hzb2.Off = false;
+            migrated = true;
+        }
+        // v0.3.4 (12-12): ground fog + cloud data back on once. Without them the cloud march (bc6ca78d5425c179)
+        // never meets its exit, runs every thread to the translator's 4,096-step cap and writes nothing: RX 5700 XT,
+        // prison cell, 160 ms a frame with both off, 78 ms with both on, and the fog and clouds come back.
+        // RT resolve too: 73.6 ms skipped, 72.5 ms running.
+        if (done.Add(CloudsOn))
+        {
+            foreach (var ck in all.Where(x => x.IsGroup && x.Key is "fogvol" or "cloudbake" or "rt" && x.Off))
+                ck.Off = false;
             migrated = true;
         }
     }
