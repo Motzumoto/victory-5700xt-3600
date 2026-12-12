@@ -121,9 +121,8 @@ if (-not (Test-Path (Join-Path $state 'modmenu.json'))) {
     Set-Content $skipFile $first
 }
 $env:VICTORY_SKIP_FILE = $skipFile
-# Brown veil over every room (RX 5700 XT, prison common room): its pass is left out once the title has run 3000
-# frames. Left out from boot, Lucia's head lost its skin 3 runs of 3 (it also does so about half the time without).
-$env:VICTORY_SKIP_PIPELINES = "%late`n577248728544d74b"
+# Brown veil over every room (RX 5700 XT, prison common room): its pass is left out. Heads stayed whole 4 runs of 4.
+$env:VICTORY_SKIP_PIPELINES = '577248728544d74b'
 
 if (-not $DryRun -and -not $NoMenu) {
     $menu = Join-Path $PSScriptRoot 'modmenu\bin\Release\net8.0-windows\modmenu.exe'
