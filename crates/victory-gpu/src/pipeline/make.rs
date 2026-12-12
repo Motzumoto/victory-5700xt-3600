@@ -994,10 +994,22 @@ fn shared_budget() -> bool {
 }
 
 /// Waits for `p` while frame `frame` has budget left.
+///
+/// Until [`boot_frames`] world frames have passed, every pipeline gets the full
+/// lasting wait and the budget is not taken ahead by a waiting thread. 12-12,
+/// RX 5700 XT, diagnostics runs: Lucia's head had no skin for the whole run
+/// (hair, eyes and teeth only) in the runs that dropped some of the passes first
+/// bound 0-120 frames into the world (compute ced45910/da1656ad, mesh 903776ba,
+/// 674baed2, 93b71eca), and kept it in runs that dropped none. They were dropped
+/// past the 50 ms graphics budget, or at once when another thread's wait had
+/// taken the frame's shared budget, so which one lost changed between launches.
 fn wait(p: &Pending, frame: u64) {
     let screen = p.screen && screens_first();
     let lasting = p.lasting();
-    let (slot, budget) = if let Some(nl_budget) = non_lasting_wait_budget() {
+    let loading = world_frame_offset(frame, WAITING.load(Ordering::Relaxed)).is_none_or(|wf| wf < boot_frames());
+    let (slot, budget) = if loading {
+        (if lasting { 1 } else { 2 }, lasting_wait_budget())
+    } else if let Some(nl_budget) = non_lasting_wait_budget() {
         if lasting {
             (1usize, lasting_budget_now(p, frame))
         } else {
@@ -1030,7 +1042,7 @@ fn wait(p: &Pending, frame: u64) {
     // taken by a thread waiting now): [0] compute, [1] screen, [2] raster.
     static SPENT: [Mutex<(u64, Duration)>; 3] = [const { Mutex::new((u64::MAX, Duration::ZERO)) }; 3];
     let spent_of = &SPENT[slot];
-    let shared = shared_budget();
+    let shared = shared_budget() && !loading;
     let left = {
         let mut spent = spent_of.lock().unwrap_or_else(|e| e.into_inner());
         if spent.0 != frame {
