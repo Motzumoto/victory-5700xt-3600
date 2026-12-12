@@ -558,7 +558,7 @@ fn parse_skip_hashes(value: &str) -> HashMap<String, u32> {
             continue;
         }
         if let Some(n) = line.strip_prefix('%') {
-            every = n.trim().parse().ok().filter(|n| (2..=15).contains(n)).unwrap_or(0);
+            every = if n.trim() == "late" { LATE } else { n.trim().parse().ok().filter(|n| (2..=15).contains(n)).unwrap_or(0) };
             continue;
         }
         let words = line.split(|c: char| !c.is_ascii_alphanumeric());
@@ -569,6 +569,13 @@ fn parse_skip_hashes(value: &str) -> HashMap<String, u32> {
     }
     all
 }
+
+/// `%late` in a skip list: the hashes under it run until title frame
+/// [`LATE_FROM`], then never. 12-12, RX 5700 XT: 577248728544d74b puts a brown
+/// veil over rooms; left out from the start, Lucia's head lost its skin 3 runs
+/// of 3 (hair and teeth float; about half of all runs do so without it).
+const LATE: u32 = 16;
+const LATE_FROM: u64 = 3000;
 
 /// The shaders whose draws and dispatches are left out, and which reading of
 /// them this is (counted up with every change; 0: none was ever asked for).
@@ -712,7 +719,13 @@ pub(crate) fn is_skipped(this: This) -> bool {
     let every = if kept >> 4 == read & 0x0FFF_FFFF {
         kept & 15
     } else {
-        let every = skipped_shader(p).map_or(1, |(_, every)| every);
+        let mut every = skipped_shader(p).map_or(1, |(_, every)| every);
+        if every == LATE {
+            if crate::frame::current() < LATE_FROM {
+                return false; // not kept: asked again until the frame comes
+            }
+            every = 0;
+        }
         p.skip.store(read << 4 | every, Ordering::Relaxed);
         every
     };
@@ -1042,6 +1055,8 @@ mod tests {
         assert_eq!((got.get("0123456789abcdef"), got.get("0011223344556677")), (Some(&0), Some(&0)));
         let got = super::parse_skip_hashes("%2\n0123456789abcdef\n0011223344556677\n%0\n0011223344556677\n%4\n0123456789abcdef");
         assert_eq!((got.get("0123456789abcdef"), got.get("0011223344556677")), (Some(&4), Some(&0)));
+        let got = super::parse_skip_hashes("%late\n0123456789abcdef\n0011223344556677\n%0\n0011223344556677");
+        assert_eq!((got.get("0123456789abcdef"), got.get("0011223344556677")), (Some(&LATE), Some(&0)));
     }
 
     use super::*;
