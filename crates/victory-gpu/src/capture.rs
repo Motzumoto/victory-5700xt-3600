@@ -48,7 +48,25 @@ pub(crate) fn listed(n: u64) -> bool {
     });
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     let after = n.wrapping_sub(first);
-    named || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
+    named || now_file(n) || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
+}
+
+/// A file named `now` in the capture folder: the 3rd and 4th frames after
+/// the one that saw it are captured (the file is removed), to catch a scene
+/// whose frame number differs from run to run. Two, because a frame's
+/// lighting and post passes are recorded under the next frame's number.
+fn now_file(n: u64) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CHECKED: AtomicU64 = AtomicU64::new(u64::MAX);
+    static TARGET: AtomicU64 = AtomicU64::new(u64::MAX);
+    if CHECKED.swap(n, Ordering::Relaxed) != n
+        && let Some(dir) = folder()
+        && std::fs::remove_file(dir.join("now")).is_ok()
+    {
+        TARGET.store(n + 3, Ordering::Relaxed);
+        tracing::info!(frame = n + 3, "capture: the `now` file asks for this frame");
+    }
+    n.wrapping_sub(TARGET.load(Ordering::Relaxed)) < 2
 }
 
 /// With a capture folder, for the frames [`listed`]: `what` is added to
@@ -557,11 +575,18 @@ pub(crate) fn dump_targets(frame: u64) {
         let texture = &copy.texture;
         // SAFETY: a live resource.
         let d = unsafe { texture.GetDesc() };
+        // Every submission has run; the dump's list moves it there and back.
+        let state = copy.state.load(Relaxed);
+        #[cfg(feature = "diagnostics")]
+        if d.SampleDesc.Count == 1
+            && matches!(d.Dimension, D3D12_RESOURCE_DIMENSION_TEXTURE1D | D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+        {
+            dump_numbers(host, texture, state, frame, i, *resource as crate::object::This, &d);
+            continue;
+        }
         if d.SampleDesc.Count > 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
             continue;
         }
-        // Every submission has run; the dump's list moves it there and back.
-        let state = copy.state.load(Relaxed);
         #[cfg(feature = "diagnostics")]
         tracing::info!(
             frame,
@@ -572,6 +597,99 @@ pub(crate) fn dump_targets(frame: u64) {
             "dumped target host texture (held at first use, now)"
         );
         dump_one(host, texture, state, frame, i, *resource as crate::object::This, &d);
+    }
+}
+
+/// 1D and 3D targets (tone curves, grading tables, the local tone-mapping
+/// grid), which have no picture: per depth slice the lowest and highest
+/// value and the NaN count, the texels on a 3D one's grey diagonal, and a
+/// 1D one's every value in `frame-<n>-<i>-<resource>-<w>-f<format>.txt`.
+#[cfg(feature = "diagnostics")]
+fn dump_numbers(
+    host: &crate::host::Host,
+    texture: &ID3D12Resource,
+    state: u32,
+    frame: u64,
+    i: usize,
+    resource: crate::object::This,
+    d: &D3D12_RESOURCE_DESC,
+) {
+    let Ok(list) = host.new_list() else { return };
+    let state = D3D12_RESOURCE_STATES(crate::host::legal_state(texture, state) as i32);
+    let copy = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    // SAFETY: an open list of ours and a live texture.
+    let read = unsafe {
+        if state != copy {
+            list.list.ResourceBarrier(&[crate::host::transition(texture, state, copy)]);
+        }
+        let read = read_back_of(&host.device, &list.list, texture, 0);
+        if state != copy {
+            list.list.ResourceBarrier(&[crate::host::transition(texture, copy, state)]);
+        }
+        read
+    };
+    list.close();
+    host.execute(&[&list]);
+    let Some((buffer, footprint)) = read else { return };
+    let f = footprint.Footprint;
+    let (w, h, depth, pitch) = (f.Width as usize, f.Height as usize, f.Depth as usize, f.RowPitch as usize);
+    // (bytes a channel, channels): R32G32B32A32_FLOAT, R16G16B16A16_FLOAT, R16G16_FLOAT, R32_FLOAT.
+    let Some((size, chans)) = (match f.Format.0 {
+        2 => Some((4, 4)),
+        10 => Some((2, 4)),
+        34 => Some((2, 2)),
+        41 => Some((4, 1)),
+        _ => None,
+    }) else {
+        tracing::info!(frame, i, ?resource, format = f.Format.0, "1D/3D target not read: format");
+        return;
+    };
+    let mut data = std::ptr::null_mut();
+    // SAFETY: the copy finished; the mapping spans every slice's rows.
+    unsafe {
+        if buffer.Map(0, None, Some(&mut data)).is_err() {
+            return;
+        }
+        let all = std::slice::from_raw_parts(data.cast::<u8>(), pitch * h * depth);
+        let value = |x: usize, y: usize, z: usize, c: usize| -> f32 {
+            let at = (z * h + y) * pitch + (x * chans + c) * size;
+            if size == 4 {
+                f32::from_bits(u32::from_le_bytes(all[at..at + 4].try_into().unwrap_or([0; 4])))
+            } else {
+                half(u16::from_le_bytes(all[at..at + 2].try_into().unwrap_or([0; 2])))
+            }
+        };
+        for z in 0..depth {
+            let (mut low, mut high, mut nan) = (f32::MAX, f32::MIN, 0usize);
+            for y in 0..h {
+                for x in 0..w {
+                    for c in 0..chans {
+                        let v = value(x, y, z, c);
+                        if v.is_finite() {
+                            low = low.min(v);
+                            high = high.max(v);
+                        } else {
+                            nan += 1;
+                        }
+                    }
+                }
+            }
+            tracing::info!(frame, i, ?resource, w = d.Width, h = d.Height, z, format = f.Format.0, low, high, nan, "1D/3D target slice values");
+        }
+        if depth > 1 {
+            let n = w.min(h).min(depth);
+            let diagonal: Vec<Vec<f32>> = (0..n).step_by(4).map(|k| (0..chans).map(|c| value(k, k, k, c)).collect()).collect();
+            tracing::info!(frame, i, ?resource, ?diagonal, "3D target grey diagonal (every 4th texel)");
+        }
+        if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE1D
+            && let Some(dir) = folder()
+        {
+            let text: String = (0..w)
+                .map(|x| (0..chans).map(|c| value(x, 0, 0, c).to_string()).collect::<Vec<_>>().join(" ") + "\n")
+                .collect();
+            let _ = std::fs::write(dir.join(format!("frame-{frame}-{i:02}-{resource:?}-{w}-f{}.txt", f.Format.0)), text);
+        }
+        buffer.Unmap(0, None);
     }
 }
 
