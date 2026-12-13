@@ -10413,7 +10413,10 @@ impl HostList {
         const PIXEL_SHADER_RESOURCE: u32 = 0x80;
         let Some(plane) = &twin.plane else { return };
         #[cfg(feature = "diagnostics")]
-        self.note_timing(|| "twin_plane pass".to_owned());
+        self.note_op(|| {
+            let d = unsafe { depth.texture.GetDesc() };
+            format!("TWIN PLANE PASS into depth {}x{} f{}", d.Width, d.Height, d.Format.0)
+        });
         self.settle(depth, DEPTH_WRITE);
         self.settle(plane, PIXEL_SHADER_RESOURCE);
         record_plane_pass(&self.list, &depth.texture, &plane.texture);
@@ -10438,7 +10441,16 @@ impl HostList {
             (&twin.colour, depth)
         };
         #[cfg(feature = "diagnostics")]
-        self.note_timing(|| "twin_copy depth".to_owned());
+        self.note_op(|| {
+            let d = unsafe { depth.texture.GetDesc() };
+            format!(
+                "TWIN COPY {} depth {}x{} f{}",
+                if colour { "depth->twin" } else { "twin->depth" },
+                d.Width,
+                d.Height,
+                d.Format.0
+            )
+        });
         self.settle(from, COPY_SOURCE);
         self.settle(to, COPY_DEST);
         record_twin_copy(&self.list, &depth.texture, twin, colour);
@@ -10933,6 +10945,7 @@ impl HostList {
     fn note(&self, what: impl FnOnce() -> String, range: Option<(u64, u64)>) {
         if !dred_on() {
             crate::capture::op(std::ptr::from_ref(self) as usize, what);
+            crate::capture::snap(&self.list);
             return;
         }
         {

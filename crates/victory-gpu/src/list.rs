@@ -1726,7 +1726,17 @@ extern "system" fn clear_dsv(
         }
         let dsv = host.dsv(texture, record.depth_desc().as_ref());
         #[cfg(feature = "diagnostics")]
-        list.note_timing(|| "clear_dsv depth".to_owned());
+        list.note_op(|| {
+            let d = unsafe { texture.GetDesc() };
+            format!(
+                "CLEAR DEPTH {:?} {}x{} f{} flags {flags} depth {depth} stencil {stencil} rects {:?}",
+                record.resource,
+                d.Width,
+                d.Height,
+                d.Format.0,
+                rects.map(|r: &[windows::Win32::Foundation::RECT]| r.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect::<Vec<_>>())
+            )
+        });
         // SAFETY: an open list, a fresh view of a live texture.
         unsafe {
             list.list

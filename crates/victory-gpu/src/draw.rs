@@ -5711,6 +5711,9 @@ impl State {
     #[cfg(feature = "diagnostics")]
     fn op_text(&self, kind: String, compute: bool) -> String {
         use std::fmt::Write;
+        if !compute {
+            crate::capture::snap_depth_hint(self.depth as usize);
+        }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             return kind;
         };

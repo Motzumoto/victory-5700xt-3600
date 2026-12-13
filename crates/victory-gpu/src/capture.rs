@@ -23,7 +23,8 @@ pub(crate) fn listed(n: u64) -> bool {
     let named = LIST
         .get_or_init(|| {
             let list = std::env::var("VICTORY_CAPTURE_FRAMES").unwrap_or_default();
-            list.split(',')
+            // (`;` and `+` too: the run script splits its `-Set` on commas.)
+            list.split([',', ';', '+'])
                 .filter_map(|f| f.trim().parse().ok())
                 .collect()
         })
@@ -104,6 +105,177 @@ pub(crate) fn op(list: usize, what: impl FnOnce() -> String) {
     if let Some((_, n, f)) = file.as_mut() {
         *n += 1;
         let _ = writeln!(f, "{n} list {list:#x} {what}");
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let every = snap_every();
+        if snap_ops().contains(n)
+            || snap_match().iter().any(|m| what.contains(m.as_str()))
+            || every > 0
+                && what.contains("853x480 f19\") state [depth true write 1")
+                && WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % every == 0
+        {
+            SNAP_AT.set(*n);
+        }
+    }
+}
+
+/// `VICTORY_SNAP_OPS=a;b;c` (op numbers of the listed frame's ops file):
+/// the depth bound by the draw at each of those ops is read back right
+/// before that draw runs, in the title's own list, and saved at present
+/// as `snap-<frame>-op<n>-<w>x<h>-f<format>.png`. Says which draw a depth
+/// texel is lost after (the end-of-frame dump only shows that it is).
+#[cfg(feature = "diagnostics")]
+fn snap_ops() -> &'static [u64] {
+    static OPS: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    OPS.get_or_init(|| {
+        std::env::var("VICTORY_SNAP_OPS")
+            .map(|v| v.split([';', '+', ' ']).filter_map(|s| s.trim().parse().ok()).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// `VICTORY_SNAP_MATCH=a;b`: as [`snap_ops`], at every op of the listed
+/// frames whose text holds one of these strings (shader hashes, say).
+#[cfg(feature = "diagnostics")]
+fn snap_match() -> &'static [String] {
+    static M: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    M.get_or_init(|| {
+        std::env::var("VICTORY_SNAP_MATCH")
+            .map(|v| v.split([';', '+']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// `VICTORY_SNAP_EVERY=k`: as [`snap_ops`], at every k-th draw of the listed
+/// frame that writes an 853x480 D32S8 depth (the 720p cell scene's).
+#[cfg(feature = "diagnostics")]
+fn snap_every() -> u64 {
+    static K: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| std::env::var("VICTORY_SNAP_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+#[cfg(feature = "diagnostics")]
+thread_local! {
+    /// The op number [`op`] just wrote, when it is one of [`snap_ops`].
+    static SNAP_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The depth texture of the draw whose op text was last made on this thread.
+    static SNAP_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Notes the depth texture of the draw being listed (see [`snap_ops`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn snap_depth_hint(depth: usize) {
+    SNAP_DEPTH.set(depth);
+}
+
+#[cfg(feature = "diagnostics")]
+type Snap = (u64, ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_RESOURCE_DESC, Option<ID3D12Resource>);
+
+/// Records a GPU timestamp into a fresh 8-byte read-back buffer.
+#[cfg(feature = "diagnostics")]
+fn gpu_stamp(device: &ID3D12Device, list: &ID3D12GraphicsCommandList) -> Option<ID3D12Resource> {
+    let heap_desc = D3D12_QUERY_HEAP_DESC {
+        Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+        Count: 1,
+        NodeMask: 0,
+    };
+    let mut heap: Option<ID3D12QueryHeap> = None;
+    let props = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_READBACK,
+        ..Default::default()
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: 8,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: plain creations; an open list. The heap is kept alive by the list's
+    // recorded use until it runs: it is leaked on purpose (a few per captured frame).
+    unsafe {
+        device.CreateQueryHeap(&heap_desc, &mut heap).ok()?;
+        device
+            .CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer)
+            .ok()?;
+        let (heap, buffer) = (heap?, buffer?);
+        list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 1, &buffer, 0);
+        std::mem::forget(heap);
+        Some(buffer)
+    }
+}
+#[cfg(feature = "diagnostics")]
+static SNAPS: std::sync::Mutex<Vec<Snap>> = std::sync::Mutex::new(Vec::new());
+
+/// After [`op`] (on the recording thread, `list` open): when the op just
+/// listed is one of [`snap_ops`], records a read-back of the draw's depth
+/// (in its depth-write state, as a draw that writes depth leaves it).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn snap(list: &ID3D12GraphicsCommandList) {
+    let n = SNAP_AT.replace(0);
+    let depth = SNAP_DEPTH.get();
+    if n == 0 || depth == 0 {
+        return;
+    }
+    let (Some(host), Some(texture)) = (crate::host::host(), crate::resource::host_resource(depth as crate::object::This))
+    else {
+        return;
+    };
+    let write = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    let copy = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    // A GPU timestamp with each read-back: lists recorded on several threads run in
+    // another order than they were recorded; the timestamps give the order they ran in.
+    let stamp = gpu_stamp(&host.device, list);
+    // SAFETY: an open title list; the draw about to run left its depth in the write state.
+    let read = unsafe {
+        list.ResourceBarrier(&[crate::host::transition(texture, write, copy)]);
+        let read = read_back(&host.device, list, texture);
+        list.ResourceBarrier(&[crate::host::transition(texture, copy, write)]);
+        read
+    };
+    if let Some((buffer, footprint)) = read {
+        // SAFETY: a live resource.
+        let d = unsafe { texture.GetDesc() };
+        SNAPS.lock().unwrap_or_else(|e| e.into_inner()).push((n, buffer, footprint, d, stamp));
+        tracing::info!(op = n, host = format!("{:#x}", windows::core::Interface::as_raw(texture) as usize), "depth snapshot host texture");
+        tracing::info!(op = n, depth = format!("{depth:#x}"), "depth snapshot recorded");
+    }
+}
+
+/// At present: saves the [`snap`] read-backs (their lists have run).
+#[cfg(feature = "diagnostics")]
+fn save_snaps(frame: u64) {
+    for (n, buffer, footprint, d, stamp) in std::mem::take(&mut *SNAPS.lock().unwrap_or_else(|e| e.into_inner())) {
+        let f = footprint.Footprint;
+        let mut ticks = 0u64;
+        if let Some(stamp) = stamp {
+            let mut p = std::ptr::null_mut();
+            // SAFETY: the resolve finished; 8 bytes.
+            unsafe {
+                if stamp.Map(0, None, Some(&mut p)).is_ok() {
+                    ticks = *p.cast::<u64>();
+                    stamp.Unmap(0, None);
+                }
+            }
+        }
+        let mut data = std::ptr::null_mut();
+        // SAFETY: the copy finished; the mapping spans the footprint's rows.
+        unsafe {
+            if buffer.Map(0, None, Some(&mut data)).is_err() {
+                continue;
+            }
+            let pitch = f.RowPitch as usize;
+            let rows = std::slice::from_raw_parts(data.cast::<u8>(), pitch * f.Height as usize);
+            if let Some(rgba) = to_rgba(f.Format.0 as u32, f.Width as usize, f.Height as usize, pitch, rows) {
+                let name = format!("snap-{frame}-op{n:05}-t{ticks:020}-{}x{}-f{}", d.Width, d.Height, d.Format.0);
+                save_as(&name, f.Width, f.Height, f.Width as usize * 4, false, &rgba);
+            }
+            buffer.Unmap(0, None);
+        }
     }
 }
 
@@ -377,6 +549,8 @@ pub(crate) fn note_target(resource: crate::object::This) {
 /// At the present of frame `frame`: saves the noted targets.
 pub(crate) fn dump_targets(frame: u64) {
     use std::sync::atomic::Ordering::Relaxed;
+    #[cfg(feature = "diagnostics")]
+    save_snaps(frame);
     let targets = std::mem::take(&mut *TARGETS.lock().unwrap_or_else(|e| e.into_inner()));
     let Some(host) = crate::host::host() else { return };
     for (i, (resource, copy)) in targets.iter().enumerate() {
@@ -388,6 +562,15 @@ pub(crate) fn dump_targets(frame: u64) {
         }
         // Every submission has run; the dump's list moves it there and back.
         let state = copy.state.load(Relaxed);
+        #[cfg(feature = "diagnostics")]
+        tracing::info!(
+            frame,
+            i,
+            resource = format!("{:#x}", *resource),
+            held = format!("{:#x}", windows::core::Interface::as_raw(texture) as usize),
+            now = format!("{:#x}", crate::resource::host_resource(*resource as crate::object::This).map_or(0, |t| windows::core::Interface::as_raw(t) as usize)),
+            "dumped target host texture (held at first use, now)"
+        );
         dump_one(host, texture, state, frame, i, *resource as crate::object::This, &d);
     }
 }
