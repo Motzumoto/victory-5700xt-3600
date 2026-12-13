@@ -39,6 +39,7 @@ Settings tried and **kept as they were**, because they measured worse or the sam
 ### Known limits
 
 - **Cutscene cuts still dip, now for about 15 s in 5 min of play below 10 real fps (was 25 s).** Measured before the 2 MiB sections: about 21% of a stalled frame was translating the game's command lists, about 19% the game's `XMemMapPhysicalPages` calls queuing on one lock (Windows serialises `MapViewOfFile3` / `UnmapViewOfFile2` against every protection change in the process; the sections cut that 5-6x), 8% the texture pass, and only about 13% the game's own code.
+- **What is left in a cutscene stall is the game's own work (traced after the 2 MiB sections):** the title's threads wait on each other (188 s of 271 s of waits in 40 stalled frames) far more than on the emulator (about 4 s on submission, under 1 s on streaming and mapping), and the list-translation threads sit idle about half the time waiting for the title. The console gives the game 7-8 cores; a 6-core Ryzen 5 3600 shares its cores with the emulator. Tried with no gain: `STREAM_LOW=1`, `DSTORAGE_WORKERS=6`, `TITLE_HIGHEST=0`. ReVIctory's `THIN_SPLIT` was not ported: it splits one large list, and this game sends about 200 small lists a frame.
 - Moving edges show a slight frame-generation smear at 16-20 real fps.
 - Resolution does not change fps here (1080p ran as fast as 720p): the CPU is the limit.
 
