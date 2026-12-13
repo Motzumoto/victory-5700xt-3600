@@ -4392,6 +4392,14 @@ fn mean_abs_luma_diff(prev: &[u8], curr: &[u8]) -> f32 {
     sum as f32 / (prev.len() as f32 * 255.0)
 }
 
+/// Whether two real frames are different camera shots, so nothing is made
+/// between them. At 0.22 cuts between alike-lit shots of a cutscene passed
+/// as motion and were blended into one picture with torn patches (GTA VI
+/// prologue, 2026-12-13); repeating a frame on a false cut costs only smoothness.
+fn is_scene_cut(mean_abs_luma_diff: f32) -> bool {
+    mean_abs_luma_diff > 0.08
+}
+
 fn wait_until_slot(shared: &SameShared, last_present_at: Option<Instant>, slot_dt: Duration) -> bool {
     let target = match last_present_at {
         Some(t0) => t0 + slot_dt.saturating_sub(Duration::from_millis(2)),
@@ -4611,7 +4619,7 @@ impl SameCardWorker {
                 self.motion_px = read_motion_px_from(&self.res);
                 let luma = read_coarse_luma(&self.res);
                 let luma_diff = mean_abs_luma_diff(&self.prev_coarse_luma, &luma);
-                self.scene_cut = !self.prev_coarse_luma.is_empty() && luma_diff > 0.22;
+                self.scene_cut = !self.prev_coarse_luma.is_empty() && is_scene_cut(luma_diff);
                 self.prev_coarse_luma = luma;
                 self.last_fallback_ratio = read_trust_fallback_ratio(&self.res);
                 if self.scene_cut || self.last_fallback_ratio > 0.36 {
@@ -4913,6 +4921,17 @@ impl SameCardWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_between_alike_lit_shots_is_a_cut() {
+        // Two warm interior shots: a tenth of full scale apart on average.
+        let a = vec![100u8; 64];
+        let b: Vec<u8> = a.iter().enumerate().map(|(i, v)| if i % 2 == 0 { v + 51 } else { *v }).collect();
+        assert!(is_scene_cut(mean_abs_luma_diff(&a, &b)));
+        // Small motion: a few levels on a few cells.
+        let c: Vec<u8> = a.iter().enumerate().map(|(i, v)| if i % 8 == 0 { v + 20 } else { *v }).collect();
+        assert!(!is_scene_cut(mean_abs_luma_diff(&a, &c)));
+    }
 
     #[test]
     fn igpu_fg_switch_parses_and_clamps() {
