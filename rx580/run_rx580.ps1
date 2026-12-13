@@ -49,6 +49,9 @@ $settings = @{
     EARLY_DEPTH = '1'
     # 6 core CPU
     MAP_THREADS = '1'; TITLE_HIGHEST = '-1'; THIN = '1'; THIN_THREADS = '4'; LAND_THREADS = '2'; PIPELINE_BOOK = '1'
+    # Title pages in 2 MiB sections (upstream PR #3177): its mapping calls 351-436 -> 69-72 ms a second,
+    # unmap 113-133 -> 17 us, worst second 2.2 -> 0.4 s, cutscene time under 10 fps 25 -> 15 s (2 A/B pairs).
+    SECTION_MB = '2'
 }
 foreach ($k in $settings.Keys) { Set-Item "Env:VICTORY_$k" $settings[$k] }
 foreach ($kv in ($Set -split ',' | Where-Object { $_ })) {  # pwsh -File passes a,b as one string

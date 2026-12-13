@@ -24,6 +24,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File rx580\run_rx580.ps1 -GameDir "<gam
 
 | Commit | Change | Effect on the test PC |
 |---|---|---|
+| *(this commit)* | The game's memory in 2 MiB sections (`SECTION_MB=2`, from [upstream PR #3177](https://github.com/Marvisak/VIctory/pull/3177)) | The game's page-mapping calls fell from 351-436 to 69-72 ms a second (unmap 113-133 -> 17 us), the worst second from 2.2 to 0.4 s, and time under 10 fps in cutscenes from 25 to 15 s. Cutscene models and textures arrive in time. |
 | `94570c0` | Room for 1 GiB of title buffers on the card (`CARD_BUFFERS_MB=1024`, was 512 on 8 GB cards) | The CPU snapshot of buffers shaders write fell from 115 MB to 15 MB a frame and frame preparing from 60 to 34 ms. Idle in the prison cell: **12.8 -> 16.0 real fps**. Normal play now 16-25 real fps (48-60 shown with frame generation). |
 | `3c281f8` | Frame generation pauses below 7 real fps (`IGPU_FG_MIN_FPS=7`; the mod menu's `fg_min_fps` overrides) | Below ~7 real fps the made frames came out speckled (hands and pistol in the robbery flashback). Paused there they are clean. |
 | `7dc37f7` | Frame generation detects camera cuts at 8% mean luma change (was 22%) | Cuts between alike-lit cutscene shots were blended into one torn picture. Now the real frame is repeated on a cut. |
@@ -37,7 +38,7 @@ Settings tried and **kept as they were**, because they measured worse or the sam
 
 ### Known limits
 
-- **Cutscene cuts drop to about 5-10 real fps for a few seconds.** A timeline of such a stall shows the emulator, not the game: about 21% is translating the game's command lists, about 19% is the game's `XMemMapPhysicalPages` calls queuing on one lock whose holder sits in `MapViewOfFile3` / `UnmapViewOfFile2` (Windows serialises those against every protection change in the process), 8% is the texture pass, and only about 13% is the game's own code.
+- **Cutscene cuts still dip, now for about 15 s in 5 min of play below 10 real fps (was 25 s).** Measured before the 2 MiB sections: about 21% of a stalled frame was translating the game's command lists, about 19% the game's `XMemMapPhysicalPages` calls queuing on one lock (Windows serialises `MapViewOfFile3` / `UnmapViewOfFile2` against every protection change in the process; the sections cut that 5-6x), 8% the texture pass, and only about 13% the game's own code.
 - Moving edges show a slight frame-generation smear at 16-20 real fps.
 - Resolution does not change fps here (1080p ran as fast as 720p): the CPU is the limit.
 
