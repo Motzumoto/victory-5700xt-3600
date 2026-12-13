@@ -12,6 +12,55 @@ It is built on **Simo's fork of [VIctory](https://github.com/Marvisak/VIctory)**
 
 ---
 
+## This fork: RX 5700 XT + Ryzen 5 3600 tuning
+
+This fork of [bymsec/victory-rx580](https://github.com/bymsec/victory-rx580) is tuned and tested on an **RX 5700 XT 8 GB, Ryzen 5 3600 (6 cores / 12 threads), 32 GB RAM**, run as:
+
+```
+pwsh -NoProfile -ExecutionPolicy Bypass -File rx580\run_rx580.ps1 -GameDir "<game folder>" -Sound -Output 1280x720
+```
+
+### What changed and what it measured
+
+| Commit | Change | Effect on the test PC |
+|---|---|---|
+| `94570c0` | Room for 1 GiB of title buffers on the card (`CARD_BUFFERS_MB=1024`, was 512 on 8 GB cards) | The CPU snapshot of buffers shaders write fell from 115 MB to 15 MB a frame and frame preparing from 60 to 34 ms. Idle in the prison cell: **12.8 -> 16.0 real fps**. Normal play now 16-25 real fps (48-60 shown with frame generation). |
+| `3c281f8` | Frame generation pauses below 7 real fps (`IGPU_FG_MIN_FPS=7`; the mod menu's `fg_min_fps` overrides) | Below ~7 real fps the made frames came out speckled (hands and pistol in the robbery flashback). Paused there they are clean. |
+| `7dc37f7` | Frame generation detects camera cuts at 8% mean luma change (was 22%) | Cuts between alike-lit cutscene shots were blended into one torn picture. Now the real frame is repeated on a cut. |
+| `505cc91` | Early depth on | No torn blocks on heads in front of windows |
+| `e79cc1d` | Load-time draws are never dropped while their pipeline is still being made | Faces no longer load without skin in about half of all launches |
+| `8812be7`, `2be6b30` | The indoor "brown veil" pass is skipped from boot | No brown haze indoors |
+| `365d891` | RX 5700 XT settings: fog/cloud skip fix, whole faces, same-card 3x frame generation | |
+| `1a94953` | Hang guard logs every unfinished command list with its queue | A GPU hang names the queue and list it stopped in |
+
+Settings tried and **kept as they were**, because they measured worse or the same: `MAP_THREADS` auto/8 (1 is best), `THIN_THREADS` 6 (4 is best), `TEXTURE_STAGE_MS=20`, `WAIT_RESIDENT=0` (worse, and it can lose the device), `ASIDE_THREADS=2`, `UPLOAD_RESIDENT=1`, `CARD_ROOM_FOR_BUFFERS=1` (within noise).
+
+### Known limits
+
+- **Cutscene cuts drop to about 5-10 real fps for a few seconds.** A timeline of such a stall shows the emulator, not the game: about 21% is translating the game's command lists, about 19% is the game's `XMemMapPhysicalPages` calls queuing on one lock whose holder sits in `MapViewOfFile3` / `UnmapViewOfFile2` (Windows serialises those against every protection change in the process), 8% is the texture pass, and only about 13% is the game's own code.
+- Moving edges show a slight frame-generation smear at 16-20 real fps.
+- Resolution does not change fps here (1080p ran as fast as 720p): the CPU is the limit.
+
+### Diagnostics
+
+Build the diagnostics flavour next to the normal one, and copy the Agility SDK beside it:
+
+```
+cargo build --release -p victory --features diagnostics --target-dir target-diag
+xcopy /e /i target\release\D3D12 target-diag\release\D3D12
+```
+
+Run it through the normal script with `-Exe target-diag\release\victory.exe`. **`run_rx580.ps1` clears every `VICTORY_*` variable it does not set itself**, so pass switches with `-Set KEY=VALUE,KEY=VALUE` (no commas inside a value).
+
+| What | How |
+|---|---|
+| **Timeline of a few frames** (every thread's spans, waits and who woke them, card timestamps) | `-Set "TIMELINE=C:\path\cut.json,TIMELINE_AT=150,TIMELINE_FRAMES=40"`: from the first present 150 s after start, 40 frames. Writes a Chrome trace (open in Perfetto or `chrome://tracing`) and `cut.txt`, a summary of what each frame's present waited on. |
+| **Screenshots of presented frames** | `-Set "CAPTURE=C:\path\frames"`. A file named `now` dropped into that folder captures the 3rd and 4th frames after it is seen. `DUMP_TARGETS` also reads back 1D and 3D targets. |
+| **GPU hangs** | On by default in every build. After a hang, search the log for `hang guard: lists not finished, by queue`. |
+| **Per-frame costs** | The normal log already prints, every 5 s: fps and ms per frame with preparing / GPU / copying-back split, `shader writes looked for on the CPU per frame` (snapshot MB), `host copies in the card's memory`, `new memory waited for` and `new card memory waited for until it is mapped`. |
+
+---
+
 ## 1. What you need
 
 | | |
