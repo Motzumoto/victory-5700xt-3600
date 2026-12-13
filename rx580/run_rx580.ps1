@@ -43,6 +43,10 @@ $settings = @{
     # MESH_VS 0: with mesh-as-vertex-shader on, an RX 5700 XT draws faces without their skin (floating eyes and
     # teeth in the diner cutscene); off, every face is whole for about 5 ms a frame (74 -> 79 ms in the cell)
     MESH_VS = '0'
+    # EARLY_DEPTH 1: torn blocks on heads in front of windows. The glass pre-pass wrote depth for pixels behind her
+    # head (D3D12 tests depth after a shader that writes UAVs), and the glass depth resolve stamped it over her.
+    # Early depth, as the console runs it: cell scene 6 of 6 clean, same frame rate. First start re-translates shaders.
+    EARLY_DEPTH = '1'
     # 6 core CPU
     MAP_THREADS = '1'; TITLE_HIGHEST = '-1'; THIN = '1'; THIN_THREADS = '4'; LAND_THREADS = '2'; PIPELINE_BOOK = '1'
 }
