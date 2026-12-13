@@ -24,7 +24,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File rx580\run_rx580.ps1 -GameDir "<gam
 
 | Commit | Change | Effect on the test PC |
 |---|---|---|
-| *(this commit)* | The game's memory in 2 MiB sections (`SECTION_MB=2`, from [upstream PR #3177](https://github.com/Marvisak/VIctory/pull/3177)) | The game's page-mapping calls fell from 351-436 to 69-72 ms a second (unmap 113-133 -> 17 us), the worst second from 2.2 to 0.4 s, and time under 10 fps in cutscenes from 25 to 15 s. Cutscene models and textures arrive in time. |
+| `e4e9717` | The game's memory in 2 MiB sections (`SECTION_MB=2`, from [upstream PR #3177](https://github.com/Marvisak/VIctory/pull/3177)) | The game's page-mapping calls fell from 351-436 to 69-72 ms a second (unmap 113-133 -> 17 us), the worst second from 2.2 to 0.4 s, and time under 10 fps in cutscenes from 25 to 15 s. In play, cutscene models (the alligator in the boat mission) were seen arriving in time. |
 | `94570c0` | Room for 1 GiB of title buffers on the card (`CARD_BUFFERS_MB=1024`, was 512 on 8 GB cards) | The CPU snapshot of buffers shaders write fell from 115 MB to 15 MB a frame and frame preparing from 60 to 34 ms. Idle in the prison cell: **12.8 -> 16.0 real fps**. Normal play now 16-25 real fps (48-60 shown with frame generation). |
 | `3c281f8` | Frame generation pauses below 7 real fps (`IGPU_FG_MIN_FPS=7`; the mod menu's `fg_min_fps` overrides) | Below ~7 real fps the made frames came out speckled (hands and pistol in the robbery flashback). Paused there they are clean. |
 | `7dc37f7` | Frame generation detects camera cuts at 8% mean luma change (was 22%) | Cuts between alike-lit cutscene shots were blended into one torn picture. Now the real frame is repeated on a cut. |
