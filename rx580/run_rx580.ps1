@@ -59,6 +59,9 @@ if (-not $Sound) { $env:VICTORY_AUDIO = 'off' }
 if ($Fg -ge 2) {
     $env:VICTORY_IGPU_FG = "$Fg"
     if ($FgDevice -eq 'same') { $env:VICTORY_IGPU_FG_DEVICE = 'same' }
+    # Below ~7 real fps (cutscene cuts) the flow cannot follow moving hands and made
+    # frames come out speckled; show real frames there. Menu: fg_min_fps overrides.
+    if (-not $env:VICTORY_IGPU_FG_MIN_FPS) { $env:VICTORY_IGPU_FG_MIN_FPS = '7' }
 }
 if ($FidelityFxDir) { $env:VICTORY_FIDELITYFX_DIR = $FidelityFxDir }
 
