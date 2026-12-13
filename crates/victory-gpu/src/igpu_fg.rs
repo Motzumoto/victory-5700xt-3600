@@ -1532,6 +1532,8 @@ fn prepare_same_card_background(
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             ..Default::default()
         })?;
+        // Named so a hang's breadcrumbs say when the card stopped in frame generation.
+        crate::host::name(&queue, || "frame generation (same card) queue".into());
         let pipes = FgPipelines::new_same_card(&device, format, hierarchical)?;
         let compile_ms = t0.elapsed().as_secs_f32() * 1000.0;
         Ok(PreparedSameCard {

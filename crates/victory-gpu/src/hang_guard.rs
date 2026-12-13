@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12DeviceRemovedExtendedData};
-use windows::core::Interface;
+use windows::core::{Interface, PCWSTR};
 
 /// How long before the last first bind a first bind still counts as new.
 const NEW_FOR: Duration = Duration::from_secs(5);
@@ -111,6 +111,10 @@ pub(crate) fn device_removed(device: &ID3D12Device) {
     };
     // The lists the card was inside of: some of their commands done, not all.
     let mut stuck = Vec::new();
+    // Every list not finished, with its queue: a hang on a queue whose lists
+    // the guard does not know (frame generation, the up queue) or in a list's
+    // first command (none done) shows only here.
+    let mut open = Vec::new();
     // SAFETY: the runtime's output, valid while the device lives; nodes are
     // walked as linked.
     unsafe {
@@ -129,9 +133,26 @@ pub(crate) fn device_removed(device: &ID3D12Device) {
                     stuck.push(list.as_raw() as usize);
                 }
             }
+            if done < n.BreadcrumbCount && open.len() < 24 {
+                let queue = n.pCommandQueue.as_ref();
+                let name = |w: PCWSTR| if w.is_null() { String::new() } else { w.to_string().unwrap_or_default() };
+                let next = if n.pCommandHistory.is_null() { -1 } else { (*n.pCommandHistory.add(done as usize)).0 };
+                open.push(format!(
+                    "{done}/{} next op {next} list '{}' queue {:#x} type {} '{}'",
+                    n.BreadcrumbCount,
+                    name(n.pCommandListDebugNameW),
+                    queue.map_or(0, |q| q.as_raw() as usize),
+                    queue.map_or(-1, |q| q.GetDesc().Type.0),
+                    name(n.pCommandQueueDebugNameW),
+                ));
+            }
             node = n.pNext;
         }
     }
+    tracing::error!(
+        ?open,
+        "hang guard: lists not finished, by queue (done/count; next op: D3D12_AUTO_BREADCRUMB_OP; queue type 0 direct, 2 compute, 3 copy)"
+    );
     let mut in_stuck = BTreeSet::new();
     let mut unknown = 0;
     if let Ok(lists) = LISTS.try_lock() {
